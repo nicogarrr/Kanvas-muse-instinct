@@ -21,7 +21,8 @@ from urllib.parse import urlencode
 from .core import AGENTES, Cabina, ErrorCabina
 
 ACCESO_S = 3600
-REFRESCO_S = 90 * 24 * 3600  # continuo 90 días, revocable (orden de Nicolás)
+REFRESCO_S = 90 * 24 * 3600  # caducidad ABSOLUTA: 90 días desde la aprobación;
+# renovar/rotar NO reinicia el plazo. Revocable (orden de Nicolás).
 CODIGO_S = 600
 PENDIENTE_S = 900
 MAX_PENDIENTES = 20
@@ -62,6 +63,16 @@ def crear_tablas(cabina: Cabina) -> None:
         cols = {f["name"] for f in cabina.db.execute(f"PRAGMA table_info({tabla})")}
         if "alcance" not in cols:
             cabina.db.execute(f"ALTER TABLE {tabla} ADD COLUMN alcance TEXT NOT NULL DEFAULT 'mesa'")
+    cols = {f["name"] for f in cabina.db.execute("PRAGMA table_info(oauth_tokens)")}
+    if "alcance" not in cols:
+        cabina.db.execute("ALTER TABLE oauth_tokens ADD COLUMN alcance TEXT NOT NULL DEFAULT 'mesa'")
+    if "expira_absoluta" not in cols:
+        cabina.db.execute("ALTER TABLE oauth_tokens ADD COLUMN expira_absoluta REAL")
+    # Tokens ya emitidos (p. ej. Tab): su caducidad actual pasa a ser la
+    # absoluta; ninguna renovación podrá extenderla más allá.
+    cabina.db.execute(
+        "UPDATE oauth_tokens SET expira_absoluta=expira "
+        "WHERE tipo='refresh' AND expira_absoluta IS NULL")
     cabina.db.commit()
 
 
@@ -123,7 +134,7 @@ code{{word-break:break-all}}</style>
 <h1>Cabina Muse + Instinct + Tab</h1>
 <p><strong>{nombre}</strong> quiere conectarse a la mesa común y volver a
 <code>{destino}</code>. Sin clave: al solicitar, esta página te dará un código
-corto para aprobarlo en tu chat con Muse. Acceso continuo solo a la mesa: token de 1 hora renovable durante 90 días, revocable en cualquier momento.</p>
+corto para aprobarlo en tu chat con Muse. Acceso SOLO a la mesa (no a Kanvas ni al tablero): token de 1 hora renovable hasta 90 días desde la aprobación —caducidad absoluta, renovar no reinicia el plazo—, revocable en cualquier momento.</p>
 <form method=post action=/authorize>{ocultos}
 <label>Agente de esta conexión</label><select name=agente>{opciones}</select>
 <p><button>Solicitar aprobación</button></p></form></html>"""
@@ -259,14 +270,15 @@ def aprobar_pendiente(cabina: Cabina, corto: str, *,
     cabina.db.execute(
         "INSERT INTO oauth_auditoria(evento,codigo_corto,agente,client_id,detalle,creado_en) VALUES(?,?,?,?,?,?)",
         ("aprobada_confirmada_nicolas", fila["codigo_corto"], fila["agente"],
-         fila["client_id"], f"alcance={alcance}; acceso=3600s; refresco=90d revocable", time.time()))
+         fila["client_id"], f"alcance={alcance}; acceso=3600s; refresco=90d absolutos revocable; solo mesa, no Kanvas", time.time()))
     cabina.db.commit()
     cliente = _cliente(cabina, fila["client_id"])
     return {"codigo_corto": fila["codigo_corto"], "agente": fila["agente"],
             "cliente": cliente.get("nombre"), "redirect_uri": fila["redirect_uri"],
             "estado": "aprobada", "alcance": alcance, "acceso_s": ACCESO_S,
             "refresco_s": REFRESCO_S,
-            "continuo_revocable": True,
+            "continuo_revocable": True, "refresco_caducidad_absoluta": True,
+            "alcance_solo_mesa_no_kanvas": True,
             "permiso_permanente": False}
 
 
@@ -281,27 +293,49 @@ def rechazar_pendiente(cabina: Cabina, corto: str) -> dict:
 
 
 def _emitir(cabina: Cabina, agente: str, client_id: str | None,
-            con_refresco: bool = False) -> dict:
+            con_refresco: bool = False,
+            expira_absoluta: float | None = None) -> dict:
+    """Emite access (1 h) y, si toca, refresh con rotación.
+
+    La familia de refresh tiene caducidad ABSOLUTA: 90 días desde la
+    aprobación inicial. Cada rotación hereda ese mismo instante final
+    (expira_absoluta); renovar nunca reinicia ni extiende el plazo, y el
+    access tampoco puede pasar de él. Alcance guardado en el token: solo
+    "mesa" (la mesa MCP); nunca Kanvas/tablero.
+    """
     acceso = secrets.token_urlsafe(32)
     ahora = time.time()
+    absoluta = None
+    if con_refresco:
+        absoluta = expira_absoluta if expira_absoluta is not None else ahora + REFRESCO_S
+        if absoluta <= ahora:
+            raise ErrorCabina("autorización caducada (90 días absolutos); pide aprobación nueva")
+    acceso_expira = ahora + ACCESO_S
+    if absoluta is not None:
+        acceso_expira = min(acceso_expira, absoluta)
     cabina.db.execute(
-        "INSERT INTO oauth_tokens VALUES(?,?,?,?,?)",
-        (_hash(acceso), agente, "access", client_id, ahora + ACCESO_S))
-    out = {"access_token": acceso, "token_type": "Bearer", "expires_in": ACCESO_S,
+        "INSERT INTO oauth_tokens(token_hash,agente,tipo,client_id,expira,alcance,expira_absoluta) "
+        "VALUES(?,?,?,?,?,'mesa',?)",
+        (_hash(acceso), agente, "access", client_id, acceso_expira, absoluta))
+    out = {"access_token": acceso, "token_type": "Bearer",
+           "expires_in": max(1, int(round(acceso_expira - ahora))),
            "scope": "mesa offline_access" if con_refresco else "mesa"}
     if con_refresco:
         refresco = secrets.token_urlsafe(32)
         cabina.db.execute(
-            "INSERT INTO oauth_tokens VALUES(?,?,?,?,?)",
-            (_hash(refresco), agente, "refresh", client_id, ahora + REFRESCO_S))
+            "INSERT INTO oauth_tokens(token_hash,agente,tipo,client_id,expira,alcance,expira_absoluta) "
+            "VALUES(?,?,?,?,?,'mesa',?)",
+            (_hash(refresco), agente, "refresh", client_id, absoluta, absoluta))
         out["refresh_token"] = refresco
+        out["refresh_token_expires_in"] = max(1, int(round(absoluta - ahora)))
+        out["authorization_expires_at"] = int(absoluta)
     cabina.db.execute(
         "INSERT INTO oauth_auditoria(evento,agente,client_id,detalle,creado_en) VALUES(?,?,?,?,?)",
         ("token_emitido", agente, client_id,
-         f"alcance=mesa; acceso=3600s; refresco={'90d revocable' if con_refresco else 'no'}", ahora))
+         f"alcance=mesa (no Kanvas); acceso=3600s; refresco="
+         f"{'90d absolutos revocable' if con_refresco else 'no'}", ahora))
     cabina.db.commit()
     return out
-
 
 def revocar_oauth(cabina: Cabina, agente: str | None = None) -> dict:
     """Invalida tokens y códigos OAuth (de un agente o todos)."""
@@ -349,18 +383,25 @@ def canjear(cabina: Cabina, form: dict) -> dict:
             raise ErrorCabina("refresh token no válido, caducado o revocado")
         if form.get("client_id") and form["client_id"] != fila["client_id"]:
             raise ErrorCabina("client_id no coincide con el refresh token")
-        # rotación: el refresh usado muere; revocación total con revocar-oauth
+        # Rotación con caducidad absoluta heredada: el refresh nuevo muere
+        # en el mismo instante que el usado (90 días desde la aprobación),
+        # renovar NO reinicia el plazo. Revocación: revocar-oauth.
+        absoluta = fila["expira_absoluta"] or fila["expira"]
         cabina.db.execute("DELETE FROM oauth_tokens WHERE token_hash=?", (fila["token_hash"],))
         cabina.db.commit()
-        return _emitir(cabina, fila["agente"], fila["client_id"], con_refresco=True)
+        return _emitir(cabina, fila["agente"], fila["client_id"],
+                       con_refresco=True, expira_absoluta=absoluta)
     raise ErrorCabina(f"grant_type no soportado: {tipo}")
 
 
 def autenticar_oauth(cabina: Cabina, token: str | None) -> str:
     if not token:
         raise ErrorCabina("falta token")
+    # Solo alcance mesa: este token no vale para Kanvas/tablero (eso va
+    # únicamente con el enlace firmado de Nicolás).
     fila = cabina.db.execute(
-        "SELECT agente FROM oauth_tokens WHERE token_hash=? AND tipo='access' AND expira>?",
+        "SELECT agente FROM oauth_tokens WHERE token_hash=? AND tipo='access' "
+        "AND alcance='mesa' AND expira>?",
         (_hash(token), time.time())).fetchone()
     if not fila:
         raise ErrorCabina("token OAuth no válido o caducado")
