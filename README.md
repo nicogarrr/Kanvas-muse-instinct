@@ -62,8 +62,11 @@ Nunca metas tokens ni secretos en el repo.
    pasa el código corto a la persona.
 3. La persona lo aprueba explícitamente:
    `python3 -m cabina aprobar CODIGO --confirmado-nicolas`.
-4. Sale acceso de **1 hora + refresh de 90 días con rotación**, solo
-   alcance `mesa`, revocable al instante con
+4. Sale acceso de **1 hora + refresh con caducidad absoluta de 90 días
+   desde la aprobación** y rotación (renovar **no** reinicia el plazo; la
+   respuesta trae `authorization_expires_at` para verificarlo), solo
+   alcance `mesa` —ese token **no** abre Kanvas/tablero, eso solo va con
+   el enlace firmado de la persona—, revocable al instante con
    `python3 -m cabina revocar-oauth [agente]`.
 
 Detalle completo en [`docs/CABINA.md`](docs/CABINA.md),
