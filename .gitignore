@@ -4,3 +4,12 @@ __pycache__/
 *.tmp
 /dist/
 .claude/
+cabina.db
+cabina.db-*
+*.db
+*.db-*
+.env
+*.env
+tokens*.txt
+kanvas.json
+.agents/

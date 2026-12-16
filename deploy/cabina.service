@@ -1,0 +1,13 @@
+[Unit]
+Description=Cabina Muse + Instinct + Tab (mesa MCP)
+After=network.target
+[Service]
+WorkingDirectory=/opt/cabina/.
+Environment=CABINA_DB=/opt/cabina/cabina.db
+Environment=CABINA_BASE_URL=https://cabina.TU-DOMINIO
+# OAuth sin clave: aprobación por petición pendiente (python3 -m cabina aprobar CODIGO)
+ExecStart=/usr/bin/python3 -m cabina http 8765
+Restart=on-failure
+User=cabina
+[Install]
+WantedBy=multi-user.target
