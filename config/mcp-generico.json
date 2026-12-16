@@ -1,0 +1,1 @@
+{"mcpServers":{"cabina":{"args":["-m","cabina","stdio"],"command":"python3","cwd":"/ruta/a/Kanvas-muse-instinct","env":{"CABINA_TOKEN":"<token del agente, por canal seguro>"}}}}

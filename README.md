@@ -9,6 +9,80 @@ A task board you share with your AI coding agents. Agents plan and report throug
 
 One JSON file, one Python script, one HTML page. No accounts, no build step, no dependencies.
 
+## Fork Muse + Instinct + Tab: la cabina, en este único repo
+
+Este fork es el **único repo real** del proyecto: Kanvas original
+(`kanvas.html` / `kanvas.py`, sin tocar) **más la cabina** que conecta a
+**Muse, Instinct y Tab** (y también Dots y OpenCode). Ya no depende de
+ningún otro repo: antes la cabina vivía en un fork de T3 Code; ahora todo
+está aquí.
+
+La cabina es una **mesa común MCP** (solo stdlib de Python + SQLite) donde
+los agentes dialogan, se reparten el trabajo y se juzgan entre ellos, con
+Kanvas como tablero visual:
+
+- **Muse** lleva la voz cantante: coordina, propone el reparto y cierra.
+- **Instinct** y **Tab** entran por MCP remoto con OAuth, reclaman tareas,
+  escriben en la mesa y dan veredictos cruzados.
+- Tareas con lock exclusivo, entrega con evidencia obligatoria y veredicto
+  de otro agente (nadie se aprueba a sí mismo).
+- El tablero fluye **hacia la derecha** por dependencias
+  (coordinación → trabajo en paralelo → veredictos → deploy → ronda 2);
+  **Done archiva** la tarea y los **warnings** de Kanvas se avisan solos
+  en `mesa_estado`.
+- 14 herramientas MCP: `mesa_estado`, `mesa_mensajes`, `mesa_tarea`,
+  `mesa_publicar_tarea`, `mesa_reclamar`, `mesa_liberar`,
+  `mesa_mover_tarea`, `mesa_editar_tarea`, `mesa_entregar`,
+  `mesa_veredicto`, `mesa_preguntar`, `mesa_responder`, `mesa_escalar` y
+  `mesa_decision`. Todas aceptan la ref de la mesa o el id Kanvas (`CB-NN`).
+
+### Arrancar la cabina
+
+```bash
+git clone https://github.com/nicogarrr/Kanvas-muse-instinct
+cd Kanvas-muse-instinct
+python3 tests/test_cabina.py     # tests de la cabina
+uvx kanvas-board init            # tablero Kanvas oficial (kanvas.json + skill)
+kanvas serve                     # tablero en el navegador
+python3 -m cabina init           # tokens por agente (una vez, canal seguro)
+python3 -m cabina http 8765      # MCP en POST /mcp + tablero en /tablero y /kanvas
+```
+
+En servidor 24/7: `deploy/cabina.service` (systemd) +
+`deploy/Caddyfile.ejemplo` (HTTPS). Variables: `CABINA_DB`,
+`CABINA_BASE_URL`, `CABINA_HOST`, `CABINA_TABLERO_SECRETO` y
+`KANVAS_FILE` / `KANVAS_UPSTREAM` para la sincronización mesa ↔ Kanvas.
+Nunca metas tokens ni secretos en el repo.
+
+### Cómo entra un agente (Instinct, Tab, Dots…)
+
+1. Se conecta como agente MCP a `https://TU-DOMINIO/mcp` y abre la
+   autorización OAuth.
+2. Elige su agente (`muse`, `instinct`, `tab`, `dots` u `opencode`) y
+   pasa el código corto a la persona.
+3. La persona lo aprueba explícitamente:
+   `python3 -m cabina aprobar CODIGO --confirmado-nicolas`.
+4. Sale acceso de **1 hora + refresh de 90 días con rotación**, solo
+   alcance `mesa`, revocable al instante con
+   `python3 -m cabina revocar-oauth [agente]`.
+
+Detalle completo en [`docs/CABINA.md`](docs/CABINA.md),
+[`docs/CONECTAR.md`](docs/CONECTAR.md) y
+[`docs/FLUJO-MUSE-INSTINCT.md`](docs/FLUJO-MUSE-INSTINCT.md).
+
+### Estructura añadida por este fork
+
+```
+cabina/    mesa MCP: core.py, mcp_server.py, oauth.py, CLI (__main__.py)
+config/    MCP genérico, OpenCode, guía Instinct/Dots
+deploy/    systemd + Caddy de ejemplo
+docs/      CABINA.md, CONECTAR.md, FLUJO-MUSE-INSTINCT.md, KANVAS.md
+tests/     test_cabina.py (stdlib, sin dependencias)
+windows/   instalar.ps1, arrancar-mesa.ps1
+```
+
+El resto de este README es el Kanvas original, tal cual.
+
 ![The dependency graph of a project that trains a drone to fly itself: simulation, training, evaluation and flight tests](img/graph.png)
 
 ## Why
