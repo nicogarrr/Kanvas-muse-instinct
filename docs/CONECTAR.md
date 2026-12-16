@@ -14,7 +14,7 @@ Nadie impersona a Nicolás y nadie usa su WhatsApp personal.
 
 ## Paso 1 — Mesa 24/7 con HTTPS (una vez)
 Instinct entra desde internet: necesita URL HTTPS pública + OAuth
-(ya implementado: PKCE S256, registro dinámico; acceso continuo solo mesa —token 1 hora, refresh 90 días con rotación aunque el cliente pida solo `mesa` sin `offline_access`, revocable con `revocar-oauth`— y aprobación solo con el código concreto confirmado por Nicolás).
+(ya implementado: PKCE S256, registro dinámico; acceso continuo solo mesa —token 1 hora, refresh con caducidad absoluta de 90 días desde la aprobación (renovar/rotar no reinicia el plazo; `authorization_expires_at` lo prueba) aunque el cliente pida solo `mesa` sin `offline_access`, revocable con `revocar-oauth`; el token mesa no abre Kanvas/tablero, solo el enlace firmado— y aprobación solo con el código concreto confirmado por Nicolás).
 
 Opción A (recomendada, VM propia fuera de GerarAI):
 ```bash
