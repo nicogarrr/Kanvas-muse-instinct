@@ -3,7 +3,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from cabina.core import Cabina, ErrorCabina  # noqa: E402
-from cabina.mcp_server import herramientas_mcp, inyectar_autorefresh, manejar_rpc, tablero_html  # noqa: E402
+from cabina.mcp_server import (  # noqa: E402
+    acceso_kanvas_permitido, herramientas_mcp, inyectar_autorefresh,
+    manejar_rpc, tablero_html)
 
 
 def cabina(tmp_path=None):
@@ -121,6 +123,24 @@ def test_oauth_pkce_instinct():
                                   "client_id": cli["client_id"]})
     assert oauth.autenticar_oauth(c, renovados["access_token"]) == "instinct"
     assert renovados["refresh_token"] != tokens["refresh_token"]  # rotación
+    # Caducidad ABSOLUTA: renovar no reinicia los 90 días.
+    assert tokens["authorization_expires_at"] == renovados["authorization_expires_at"]
+    assert renovados["refresh_token_expires_in"] <= tokens["refresh_token_expires_in"]
+    fila = c.db.execute("SELECT expira, expira_absoluta, alcance FROM oauth_tokens "
+                        "WHERE tipo='refresh'").fetchone()
+    assert fila["expira"] == fila["expira_absoluta"]
+    assert abs(fila["expira_absoluta"] - tokens["authorization_expires_at"]) < 1
+    assert fila["alcance"] == "mesa"  # solo mesa, nunca Kanvas
+    import time as _t
+    fin = _t.time() + 100
+    c.db.execute("UPDATE oauth_tokens SET expira=?, expira_absoluta=? WHERE tipo='refresh'",
+                 (fin, fin)); c.db.commit()
+    ultimos = oauth.canjear(c, {"grant_type": "refresh_token",
+                                "refresh_token": renovados["refresh_token"],
+                                "client_id": cli["client_id"]})
+    assert abs(ultimos["authorization_expires_at"] - fin) < 2
+    assert ultimos["refresh_token_expires_in"] <= 100 and ultimos["expires_in"] <= 100
+    renovados = ultimos
     try:  # el refresh usado ya no vale
         oauth.canjear(c, {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]}); assert False
     except ErrorCabina:
@@ -133,7 +153,7 @@ def test_oauth_pkce_instinct():
         oauth.aprobar_pendiente(c, pendiente["codigo_corto"], confirmado_por_nicolas=True); assert False
     except ErrorCabina:
         pass
-    assert oauth.revocar_oauth(c, "instinct")["tokens_revocados"] == 3  # 2 access + 1 refresh
+    assert oauth.revocar_oauth(c, "instinct")["tokens_revocados"] == 4  # 3 access + 1 refresh
     try:
         oauth.canjear(c, {"grant_type": "refresh_token", "refresh_token": renovados["refresh_token"]}); assert False
     except ErrorCabina:
@@ -244,6 +264,15 @@ def test_autorefresh_notas_sin_f5():
     assert b"autorefresh notas sin F5" in out and out.endswith(b"</body></html>")
     assert inyectar_autorefresh(out) == out  # idempotente
     assert inyectar_autorefresh(b"sin body") == b"sin body"
+
+
+def test_kanvas_solo_firma_no_token_mesa():
+    assert acceso_kanvas_permitido("firma-buena", "firma-buena", "") is True
+    assert acceso_kanvas_permitido("firma-buena", "", "firma-buena") is True
+    assert acceso_kanvas_permitido("firma-buena", "token-oauth-mesa", "") is False
+    assert acceso_kanvas_permitido("firma-buena", "", "token-oauth-mesa") is False
+    assert acceso_kanvas_permitido(None, "firma-buena", "firma-buena") is False
+    assert acceso_kanvas_permitido("firma-buena", "", "") is False
 
 
 if __name__ == "__main__":
