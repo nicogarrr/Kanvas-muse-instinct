@@ -1,4 +1,4 @@
-# Kanvas original conectado a la cabina Muse · Instinct
+# Kanvas original conectado a la cabina Muse · Instinct · Tab
 
 El frontend es **`kanvas.html` original de XMihura/Kanvas tal cual**
 (MIT, licencia en `cabina/KANVAS-LICENSE.txt`), servido sin tocar en
@@ -14,8 +14,10 @@ El frontend es **`kanvas.html` original de XMihura/Kanvas tal cual**
   cambios de estado. Los agentes siguen escribiendo solo por MCP (locks,
   evidencia, veredicto cruzado, OAuth continuo de Instinct).
 - `GET /api/boards` anuncia el tablero `kanvas` para el selector de Kanvas.
-- Acceso con el enlace firmado de Nicolás (`/kanvas?k=<firma>` una vez,
-  luego cookie); sin firma, 401. La firma nunca va en el repo.
+- Acceso SOLO con el enlace firmado de Nicolás (`/kanvas?k=<firma>` una
+  vez, luego cookie); sin firma, 401. Ningún token de agente —fijo u
+  OAuth de alcance `mesa`— abre Kanvas/tablero: el alcance mesa es la
+  mesa MCP y nada más. La firma nunca va en el repo.
 
 Fork de Nicolás: https://github.com/nicogarrr/Kanvas-muse-instinct
 (sin cambios en `kanvas.html`/`kanvas.py`; solo `docs/CABINA.md`).

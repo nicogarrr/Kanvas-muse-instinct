@@ -266,13 +266,27 @@ def firma_tablero() -> str | None:
 
     Deriva de CABINA_TABLERO_SECRETO (solo en el servidor): el enlace lleva
     la firma, nunca el secreto ni ningún token de agente, y no sirve para
-    escribir (POST /mcp sigue exigiendo token de agente u OAuth).
+    escribir en la mesa (POST /mcp sigue exigiendo token de agente u OAuth).
+    Y al revés: ningún token de agente —fijo u OAuth alcance mesa— abre
+    Kanvas/tablero; eso es solo de Nicolás con este enlace firmado.
     """
     secreto = os.environ.get("CABINA_TABLERO_SECRETO", "")
     if not secreto:
         return None
     return hmac.new(secreto.encode(), b"tablero-lectura-v1",
                     hashlib.sha256).hexdigest()[:32]
+
+
+def acceso_kanvas_permitido(firma: str | None, dada: str, cookie: str) -> bool:
+    """Kanvas/tablero: SOLO enlace firmado de Nicolás (query k o cookie).
+
+    Un token OAuth de alcance mesa (o fijo de agente) presentado aquí no
+    vale: el alcance mesa es la mesa MCP y nada más.
+    """
+    if not firma:
+        return False
+    return bool((dada and hmac.compare_digest(dada, firma))
+                or (cookie and hmac.compare_digest(cookie, firma)))
 
 
 def servir_http(ruta_db: str, puerto: int = 8765) -> None:
@@ -362,19 +376,13 @@ def servir_http(ruta_db: str, puerto: int = 8765) -> None:
                 return oauth.autenticar_oauth(cabina, token)
 
         def _acceso_tablero(self, ruta) -> bool:
-            firma = firma_tablero()
+            # Solo firma de Nicolás: el token mesa NO abre Kanvas.
             dada = parse_qs(ruta.query).get("k", [""])[0]
             cookie = ""
             for parte in self.headers.get("Cookie", "").split(";"):
                 if parte.strip().startswith("cabina_tablero="):
                     cookie = parte.strip().split("=", 1)[1]
-            if firma and (hmac.compare_digest(dada, firma)
-                          or hmac.compare_digest(cookie, firma)):
-                return True
-            try:
-                self._agente(); return True
-            except ErrorCabina:
-                return False
+            return acceso_kanvas_permitido(firma_tablero(), dada, cookie)
 
         def _tablero_kanvas(self, codigo=200):
             cuerpo = json.dumps(cabina.tablero_kanvas(), ensure_ascii=False).encode()
@@ -452,9 +460,7 @@ def servir_http(ruta_db: str, puerto: int = 8765) -> None:
                 for parte in self.headers.get("Cookie", "").split(";"):
                     if parte.strip().startswith("cabina_tablero="):
                         cookie = parte.strip().split("=", 1)[1]
-                firmado = bool(firma) and (
-                    hmac.compare_digest(dada, firma)
-                    or hmac.compare_digest(cookie, firma))
+                firmado = acceso_kanvas_permitido(firma, dada, cookie)
                 if firmado and dada and ruta.path in ("/tablero", "/kanvas", "/kanvas/"):
                     # Enlace firmado válido: deja cookie y limpia la URL.
                     # Path=/ para que la cookie sirva en /kanvas y en
@@ -465,12 +471,11 @@ def servir_http(ruta_db: str, puerto: int = 8765) -> None:
                          "Set-Cookie": f"cabina_tablero={firma}; Path=/; "
                                        "HttpOnly; Secure; SameSite=Lax; Max-Age=2592000"})
                 if not firmado:
-                    try:
-                        self._agente()
-                    except ErrorCabina:
-                        if ruta.path in ("/tablero/datos.json", "/tablero/kanvas.json", "/kanvas/api/board", "/kanvas/api/phone", "/api/boards"):
-                            return self._json(401, {"error": "sin acceso al tablero"})
-                        return self._html(401, pagina_tablero_sin_acceso())
+                    # Sin firma no hay Kanvas/tablero, aunque traiga un
+                    # token OAuth mesa válido: ese alcance es solo la mesa.
+                    if ruta.path in ("/tablero/datos.json", "/tablero/kanvas.json", "/kanvas/api/board", "/kanvas/api/phone", "/api/boards"):
+                        return self._json(401, {"error": "sin acceso al tablero (solo enlace firmado; el token mesa no vale aquí)"})
+                    return self._html(401, pagina_tablero_sin_acceso())
                 if ruta.path == "/tablero/datos.json":
                     return self._json(200, cabina.estado(), {"Cache-Control": "no-store"})
                 if ruta.path == "/tablero/kanvas.json":
@@ -523,6 +528,8 @@ def servir_http(ruta_db: str, puerto: int = 8765) -> None:
         def do_DELETE(self):
             ruta = urlparse(self.path)
             if ruta.path == "/kanvas/api/phone":
+                if not self._acceso_tablero(ruta):
+                    return self._json(401, {"error": "sin acceso"})
                 return self._json(200, {"urls": [], "manage": False})
             return self._json(404, {"error": "no existe"})
 
@@ -539,9 +546,11 @@ def servir_http(ruta_db: str, puerto: int = 8765) -> None:
             except ErrorCabina as e:
                 return self._json(400, {"error": "invalid_request",
                                         "error_description": str(e)})
-            if ruta == "/kanvas/api/phone":
-                return self._json(200, {"urls": [], "manage": False})
-            if ruta == "/kanvas/api/files":
+            if ruta in ("/kanvas/api/phone", "/kanvas/api/files"):
+                if not self._acceso_tablero(urlparse(self.path)):
+                    return self._json(401, {"error": "sin acceso (solo enlace firmado; el token mesa no vale aquí)"})
+                if ruta == "/kanvas/api/phone":
+                    return self._json(200, {"urls": [], "manage": False})
                 return self._json(400, {"error": "imágenes no disponibles en la cabina"})
             if ruta != "/mcp":
                 return self._json(404, {"error": "usa POST /mcp"})
