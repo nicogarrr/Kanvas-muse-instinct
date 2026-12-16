@@ -102,6 +102,14 @@ def _cliente(cabina: Cabina, client_id: str) -> dict:
     return d
 
 
+def _alcance_solicitado(form: dict) -> str:
+    """Alcance exacto pedido: "mesa" a secas es SOLO sesión (access 1 h,
+    sin refresh); el refresh de 90 días solo nace si el cliente pide
+    también offline_access. Nunca se amplía lo pedido."""
+    scopes = set((form.get("scope") or "mesa").split())
+    return "mesa offline_access" if "offline_access" in scopes else "mesa"
+
+
 def _validar_solicitud(cabina: Cabina, form: dict) -> dict:
     if form.get("response_type") != "code":
         raise ErrorCabina("response_type debe ser code")
@@ -125,6 +133,13 @@ def pagina_autorizar(params: dict, cliente: dict | None = None) -> str:
         for k in ("client_id", "redirect_uri", "code_challenge", "code_challenge_method",
                   "state", "scope", "response_type"))
     nombre = html.escape(str((cliente or {}).get("nombre") or "Una IA"))
+    if "offline_access" in set((params.get("scope") or "mesa").split()):
+        vigencia = ("token de 1 hora renovable hasta 90 días desde la aprobación "
+                    "—caducidad absoluta, renovar no reinicia el plazo—, revocable "
+                    "en cualquier momento")
+    else:
+        vigencia = ("token de sesión de 1 hora, SIN llave permanente de renovación "
+                    "(no se pidió offline_access); al caducar, aprobación nueva")
     destino = html.escape(str(params.get("redirect_uri", "")))
     return f"""<!doctype html><html lang=es><meta charset=utf-8>
 <title>Cabina — autorizar conexión</title>
@@ -134,7 +149,7 @@ code{{word-break:break-all}}</style>
 <h1>Cabina Muse + Instinct + Tab</h1>
 <p><strong>{nombre}</strong> quiere conectarse a la mesa común y volver a
 <code>{destino}</code>. Sin clave: al solicitar, esta página te dará un código
-corto para aprobarlo en tu chat con Muse. Acceso SOLO a la mesa (no a Kanvas ni al tablero): token de 1 hora renovable hasta 90 días desde la aprobación —caducidad absoluta, renovar no reinicia el plazo—, revocable en cualquier momento.</p>
+corto para aprobarlo en tu chat con Muse. Acceso SOLO a la mesa (no a Kanvas ni al tablero): {vigencia}.</p>
 <form method=post action=/authorize>{ocultos}
 <label>Agente de esta conexión</label><select name=agente>{opciones}</select>
 <p><button>Solicitar aprobación</button></p></form></html>"""
@@ -160,10 +175,10 @@ def solicitar_autorizacion(cabina: Cabina, form: dict) -> dict:
                 "SELECT 1 FROM oauth_pendientes WHERE codigo_corto=?", (corto,)).fetchone():
             break
     poll = secrets.token_urlsafe(32)
-    # Continuidad aprobada por Nicolás: la aprobación emite siempre refresh
-    # de 90 días solo para la mesa, aunque el cliente pida solo "mesa" sin
-    # offline_access (Instinct lo hace y su sesión caducaba a la hora).
-    alcance = "mesa offline_access"
+    # Se guarda el alcance EXACTO pedido: "mesa" sin offline_access es
+    # solo sesión y jamás debe recibir refresh (Instinct no tiene dónde
+    # guardar una llave permanente de forma segura).
+    alcance = _alcance_solicitado(form)
     cabina.db.execute(
         "INSERT INTO oauth_pendientes(codigo_corto,poll_hash,client_id,agente,redirect_uri,code_challenge,state,estado,destino,creado_en,expira,alcance) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
         (corto, _hash(poll), cliente["client_id"], agente, form["redirect_uri"],
@@ -252,9 +267,10 @@ def aprobar_pendiente(cabina: Cabina, corto: str, *,
     if fila["estado"] != "pendiente":
         raise ErrorCabina(f"petición {fila['estado']}, no se puede aprobar ni reaprobar")
     codigo = secrets.token_urlsafe(32)
-    # Aunque la petición naciera antes de este arreglo con alcance "mesa",
-    # la aprobación confirmada por Nicolás es continua: refresh 90d solo mesa.
-    alcance = "mesa offline_access"
+    # La aprobación respeta el alcance pedido: sin offline_access no hay
+    # refresh, solo access de sesión de 1 h.
+    alcance = _alcance_solicitado({"scope": fila["alcance"]})
+    con_refresco = "offline_access" in alcance.split()
     cabina.db.execute(
         "INSERT INTO oauth_codigos(codigo_hash,client_id,agente,redirect_uri,code_challenge,expira,alcance) VALUES(?,?,?,?,?,?,?)",
         (_hash(codigo), fila["client_id"], fila["agente"], fila["redirect_uri"],
@@ -270,14 +286,15 @@ def aprobar_pendiente(cabina: Cabina, corto: str, *,
     cabina.db.execute(
         "INSERT INTO oauth_auditoria(evento,codigo_corto,agente,client_id,detalle,creado_en) VALUES(?,?,?,?,?,?)",
         ("aprobada_confirmada_nicolas", fila["codigo_corto"], fila["agente"],
-         fila["client_id"], f"alcance={alcance}; acceso=3600s; refresco=90d absolutos revocable; solo mesa, no Kanvas", time.time()))
+         fila["client_id"], f"alcance={alcance}; acceso=3600s; refresco={'90d absolutos revocable' if con_refresco else 'no (solo sesión)'}; solo mesa, no Kanvas", time.time()))
     cabina.db.commit()
     cliente = _cliente(cabina, fila["client_id"])
     return {"codigo_corto": fila["codigo_corto"], "agente": fila["agente"],
             "cliente": cliente.get("nombre"), "redirect_uri": fila["redirect_uri"],
             "estado": "aprobada", "alcance": alcance, "acceso_s": ACCESO_S,
-            "refresco_s": REFRESCO_S,
-            "continuo_revocable": True, "refresco_caducidad_absoluta": True,
+            "refresco_s": REFRESCO_S if con_refresco else 0,
+            "continuo_revocable": con_refresco,
+            "refresco_caducidad_absoluta": con_refresco,
             "alcance_solo_mesa_no_kanvas": True,
             "permiso_permanente": False}
 
@@ -374,7 +391,9 @@ def canjear(cabina: Cabina, form: dict) -> dict:
         cabina.db.execute("DELETE FROM oauth_codigos WHERE codigo_hash=?",
                           (fila["codigo_hash"],))
         cabina.db.commit()
-        return _emitir(cabina, fila["agente"], fila["client_id"], con_refresco=True)
+        # Refresh SOLO si el alcance aprobado incluía offline_access.
+        return _emitir(cabina, fila["agente"], fila["client_id"],
+                       con_refresco="offline_access" in (fila["alcance"] or "mesa").split())
     if tipo == "refresh_token":
         fila = cabina.db.execute(
             "SELECT * FROM oauth_tokens WHERE token_hash=? AND tipo='refresh' AND expira>?",
