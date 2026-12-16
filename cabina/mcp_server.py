@@ -30,6 +30,57 @@ from pathlib import Path as _Path
 KANVAS_HTML = (_Path(__file__).resolve().parent.parent / 'kanvas.html').read_text(encoding='utf-8')
 from .core import Cabina, ErrorCabina
 
+# Autorefresh de notas sin F5: kanvas.html ya sondea api/board cada 1 s, pero
+# si el foco está en un campo del panel (título/compositor) marca el panel
+# como stale y no lo repinta hasta perder el foco, así que las notas nuevas
+# de los agentes no se ven. Este script de la capa de conexión (kanvas.html
+# sin tocar) detecta notas nuevas de la tarea abierta y, si no se está
+# escribiendo, suelta el foco para que el repintado nativo las muestre.
+AUTOREFRESH_NOTAS = b"""<script>/* cabina: autorefresh notas sin F5 */
+(() => {
+  let firma = null, pendiente = false, escribioEn = 0;
+  addEventListener("input", (e) => {
+    if (e.target.closest && e.target.closest("#panel")) escribioEn = Date.now();
+  }, true);
+  const firmaNotas = (b) => JSON.stringify((b.tasks || []).map((t) => {
+    const n = t.notes || [];
+    return [t.id, n.length, n.length ? n[n.length - 1].at : ""];
+  }));
+  function mostrar() {
+    const panel = document.getElementById("panel");
+    if (!panel || panel.hidden) { pendiente = false; return; }
+    const el = document.activeElement;
+    const editando = el && panel.contains(el) &&
+      el.matches("input:not([type=checkbox]), textarea, select");
+    if (editando && Date.now() - escribioEn < 4000) return; // sigue escribiendo
+    pendiente = false;
+    if (editando) el.blur(); // dispara el repintado nativo del panel stale
+    setTimeout(() => { if (!panel.hidden) panel.scrollTop = 0; }, 1200);
+  }
+  async function tick() {
+    try {
+      const r = await fetch("api/board", { cache: "no-store" });
+      if (r.ok) {
+        const s = firmaNotas(await r.json());
+        if (firma !== null && s !== firma) pendiente = true;
+        firma = s;
+      }
+    } catch (e) { /* el sondeo nativo ya avisa si se pierde el tablero */ }
+    if (pendiente) mostrar();
+    setTimeout(tick, 2000);
+  }
+  setTimeout(tick, 2000);
+})();
+</script>
+"""
+
+
+def inyectar_autorefresh(datos: bytes) -> bytes:
+    """Mete el autorefresh en el HTML servido, sin tocar kanvas.html."""
+    if b"autorefresh notas sin F5" in datos or b"</body>" not in datos:
+        return datos
+    return datos.replace(b"</body>", AUTOREFRESH_NOTAS + b"</body>", 1)
+
 AGENTES_ENUM = ["muse", "instinct", "dots", "opencode", "tab", "nicolas"]
 ID_TAREA = {"type": "string", "description": "Id de la tarea: ref cabina (12 hex) o id Kanvas CB-NN, indistintamente. Sácalo de mesa_estado."}
 # (nombre, descripción, propiedades JSON Schema, requeridos, solo_lectura)
@@ -352,6 +403,9 @@ def servir_http(ruta_db: str, puerto: int = 8765) -> None:
                 return self._json(502, {"error": f"kanvas serve no responde: {e}"})
             if self.command in ("PUT", "POST", "DELETE"):
                 sincronizar_kanvas()
+            if (self.command == "GET" and codigo == 200
+                    and "text/html" in (cab.get("Content-Type") or "")):
+                datos = inyectar_autorefresh(datos)
             self.send_response(codigo)
             for k in ("Content-Type", "ETag", "Cache-Control", "Location"):
                 if cab.get(k):

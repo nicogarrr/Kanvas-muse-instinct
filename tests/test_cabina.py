@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from cabina.core import Cabina, ErrorCabina  # noqa: E402
-from cabina.mcp_server import herramientas_mcp, manejar_rpc, tablero_html  # noqa: E402
+from cabina.mcp_server import herramientas_mcp, inyectar_autorefresh, manejar_rpc, tablero_html  # noqa: E402
 
 
 def cabina(tmp_path=None):
@@ -236,6 +236,14 @@ def test_mcp_mejorado_mover_editar_mensajes():
     assert {"mesa_mover_tarea", "mesa_editar_tarea", "mesa_mensajes"} <= nombres
     init = manejar_rpc(c, "muse", {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     assert "mesa_mover_tarea" in init["result"]["instructions"]
+
+
+def test_autorefresh_notas_sin_f5():
+    html = b"<html><body>kanvas</body></html>"
+    out = inyectar_autorefresh(html)
+    assert b"autorefresh notas sin F5" in out and out.endswith(b"</body></html>")
+    assert inyectar_autorefresh(out) == out  # idempotente
+    assert inyectar_autorefresh(b"sin body") == b"sin body"
 
 
 if __name__ == "__main__":
