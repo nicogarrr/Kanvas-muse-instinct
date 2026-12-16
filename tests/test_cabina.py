@@ -180,6 +180,44 @@ def test_oauth_pkce_instinct():
         pass
 
 
+def test_oauth_mesa_sin_offline_solo_sesion():
+    """scope=mesa sin offline_access: solo access 1 h, SIN refresh token."""
+    import base64, hashlib
+    from cabina import oauth
+    c = cabina(); oauth.crear_tablas(c)
+    cli = oauth.registrar_cliente(c, {"client_name": "Instinct",
+                                       "redirect_uris": ["https://app.instinct.com/callback"]})
+    verifier = "verificador-sesion-0123456789-abcdefghij"
+    reto = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    form = {"response_type": "code", "client_id": cli["client_id"],
+            "redirect_uri": "https://app.instinct.com/callback",
+            "code_challenge": reto, "code_challenge_method": "S256",
+            "state": "sesion", "agente": "instinct", "scope": "mesa"}
+    assert "SIN llave permanente" in oauth.pagina_autorizar(form, cli)
+    pendiente = oauth.solicitar_autorizacion(c, form)
+    try:  # sin confirmación de Nicolás no se aprueba nada
+        oauth.aprobar_pendiente(c, pendiente["codigo_corto"]); assert False
+    except ErrorCabina:
+        pass
+    aprobado = oauth.aprobar_pendiente(c, pendiente["codigo_corto"],
+                                       confirmado_por_nicolas=True)
+    assert aprobado["alcance"] == "mesa" and aprobado["refresco_s"] == 0
+    assert aprobado["continuo_revocable"] is False
+    destino = oauth.estado_pendiente(c, pendiente["poll"])["destino"]
+    codigo = destino.split("code=")[1].split("&")[0]
+    tokens = oauth.canjear(c, {"grant_type": "authorization_code", "code": codigo,
+                               "client_id": cli["client_id"],
+                               "redirect_uri": form["redirect_uri"],
+                               "code_verifier": verifier})
+    assert tokens["scope"] == "mesa" and tokens["expires_in"] == 3600
+    assert "refresh_token" not in tokens
+    assert "refresh_token_expires_in" not in tokens
+    assert "authorization_expires_at" not in tokens
+    assert oauth.autenticar_oauth(c, tokens["access_token"]) == "instinct"
+    assert c.db.execute("SELECT COUNT(*) n FROM oauth_tokens WHERE tipo='refresh'"
+                        ).fetchone()["n"] == 0
+
+
 def test_tablero_muestra_conversacion():
     c = cabina()
     t = c.publicar_tarea("muse", "Primera tarea", "obj", "hecho")
